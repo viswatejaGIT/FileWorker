@@ -1,42 +1,51 @@
 # PDF Chat - RAG Chatbot
 
-A Streamlit-based chatbot that lets you upload PDFs and ask questions about them using Retrieval-Augmented Generation (RAG).
+A Streamlit chatbot that answers questions about an uploaded PDF using Retrieval-Augmented Generation (RAG), built with LangChain.
+
+**Live demo:** https://fileaworker.streamlit.app/
 
 ## Features
 
-- **PDF Upload**: Upload any PDF document (up to 10MB)
-- **RAG Pipeline**: Chunks documents, creates embeddings, and retrieves relevant context for answers
-- **Conversational Memory**: Maintains chat history for natural follow-up questions
-- **Customizable Responses**: 
-  - Response Style: Precise / Balanced / Creative (controls temperature)
-  - Detail Level: Short / Normal / Detailed
-- **Source Citations**: "Show thinking" expander reveals which pages were used to answer
+- **PDF upload:** any text PDF up to 10 MB
+- **RAG pipeline:** chunks the document, embeds the chunks, retrieves the most relevant ones for each question
+- **LLM router:** a small routing call decides whether a question needs the document (RAG) or can be answered as plain chat
+- **Conversational memory:** the last few messages are included in each prompt
+- **Developer settings:** temperature, top-p and max tokens are adjustable from the sidebar
+- **Source display:** an expander shows the retrieved pages, text and similarity scores behind each answer
 
 ## Tech Stack
 
-- **Frontend**: Streamlit
-- **PDF Processing**: PyPDF2
-- **Text Splitting**: LangChain RecursiveCharacterTextSplitter
-- **Embeddings**: HuggingFace `all-MiniLM-L6-v2`
-- **Vector Store**: FAISS
-- **LLM**: NVIDIA NIM API (`nemotron-3.5-lightning-30b-a3b`)
+- **Frontend:** Streamlit
+- **Orchestration:** LangChain (LCEL chains)
+- **PDF processing:** pdfplumber
+- **Text splitting:** RecursiveCharacterTextSplitter (1000 characters, 200 overlap)
+- **Embeddings:** HuggingFace `all-MiniLM-L6-v2`
+- **Vector store:** FAISS (in memory, rebuilt per upload)
+- **LLM:** `qwen/qwen3.8-27b` served by Groq
+
+## How it works
+
+1. The PDF is split into chunks, embedded and stored in FAISS.
+2. For each question, the router returns `RAG` or `CHAT`.
+3. On `RAG`, the top 3 chunks are retrieved and passed to the LLM as context. On `CHAT`, the question goes straight to the LLM.
+4. The answer streams back to the UI.
 
 ## Setup
 
-1. Clone the repository
-2. Create a virtual environment:
+1. Clone the repository.
+2. Create and activate a virtual environment:
    ```bash
    python -m venv .venv
-   .venv\Scripts\activate  # Windows
-   source .venv/bin/activate  # Linux/Mac
+   .venv\Scripts\activate        # Windows
+   source .venv/bin/activate     # Linux/Mac
    ```
 3. Install dependencies:
    ```bash
    pip install -r requirements.txt
    ```
-4. Create a `.env` file with your NVIDIA API key:
+4. Create a `.env` file with your Groq API key:
    ```
-   NVIDIA_API_KEY=your_key_here
+   GROQ_API_KEY=your_key_here
    ```
 5. Run the app:
    ```bash
@@ -45,21 +54,22 @@ A Streamlit-based chatbot that lets you upload PDFs and ask questions about them
 
 ## Evaluation
 
-The project includes a RAGAS-based evaluation script (`evaluate.py`) with test cases (`test_questions.py`) designed to test:
-- Factual accuracy
-- Handling of contradicting information
-- Similar number confusion
-- Hallucination detection
+`evaluate.py` and `test_questions.py` hold a RAGAS-based evaluation with test cases for:
+- factual accuracy
+- contradicting information in the document
+- confusion between similar numbers
+- hallucination on questions the document cannot answer
 
-> Note: `evaluate.py` requires RAGAS API migration to work with the installed version.
+> Note: `evaluate.py` is written for an older RAGAS API and still points at NVIDIA. It needs migrating before it will run.
 
 ## Project Structure
 
 ```
-├── app.py              # Main Streamlit application
-├── evaluate.py         # RAGAS evaluation script
-├── test_questions.py   # Test cases with ground truth
-├── test_document.pdf   # Sample document for testing
-├── requirements.txt    # Python dependencies
-└── .env                # API keys (not committed)
+├── app.py                          # Streamlit application
+├── evaluate.py                     # RAGAS evaluation script
+├── test_questions.py               # Test cases with ground truth
+├── test_document.pdf               # Sample document for testing
+├── requirements.txt                # Python dependencies
+├── .github/workflows/keepalive.yml # Scheduled visit to keep the hosted app awake
+└── .env                            # API keys (not committed)
 ```

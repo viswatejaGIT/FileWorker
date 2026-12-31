@@ -1,107 +1,161 @@
 import streamlit as st
+import pdfplumber
+from dotenv import load_dotenv
 import os
-from PyPDF2 import PdfReader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.vectorstores import FAISS
 from langchain_huggingface import HuggingFaceEmbeddings
-from dotenv import load_dotenv
-from openai import OpenAI
+from langchain_groq import ChatGroq
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import RunnablePassthrough
+
 
 load_dotenv()
 
-
-def extract_and_chunk(uploaded_file):
-        """ this function reads the uploaded_file, split into chunks, convert them to vectors 
-        and store it in vector store and return that vector store"""
-        reader = PdfReader(uploaded_file)
-        splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
-        all_chunks = []
-        all_metadatas = []
-        for i,page in enumerate(reader.pages):
-            page_text = page.extract_text()
-            page_chunks = splitter.split_text(page_text)
-            for chunk in page_chunks:
-                all_chunks.append(chunk)
-                all_metadatas.append({"page": i+1})
-        if not all_chunks:
-            return None
-        # now convert those chunks to vectors
-        embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
-        # store those vectors in FAISS database
-        vector_store = FAISS.from_texts(all_chunks, embeddings, metadatas=all_metadatas)
-        return vector_store
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 if not GROQ_API_KEY:
     st.warning("API key issue")
     st.stop()
-else:
-    llm_client = OpenAI(
-        base_url="https://api.groq.com/openai/v1",
-        api_key=GROQ_API_KEY
+
+def extract_and_chunk(uploaded_file):
+    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
+    all_chunks = []
+    all_metadatas = []
+
+    with pdfplumber.open(uploaded_file) as pdf:
+        for i, page in enumerate(pdf.pages):
+            page_text = page.extract_text()
+            if page_text:
+                page_chunks = splitter.split_text(page_text)
+                for chunk in page_chunks:
+                    all_chunks.append(chunk)
+                    all_metadatas.append({"page": i+1})
+
+    if not all_chunks:
+        return None
+    embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
+    vector_store = FAISS.from_texts(all_chunks, embeddings, metadatas=all_metadatas)
+    return vector_store
+
+
+def format_docs(docs):
+    """Helper to format retrieved documents"""
+    return "\n---\n".join(doc.page_content for doc in docs)
+
+# routing function
+def route(question, doc_name):
+    route_llm = ChatGroq(
+        model="qwen/qwen3.8-27b",
+        api_key=GROQ_API_KEY,
+        temperature= 0
     )
 
+    router_prompt = ChatPromptTemplate.from_template(
+        """You are a router. A user has uploaded a document about {doc_name}.
+        Given the question below, decide if it needs the document to answer or not.
+        Question: {question}
+        Reply with only one word: "RAG" or "CHAT"
+        """
+    )
 
-def processing(question,style):
+    chain = router_prompt | route_llm | StrOutputParser()
+
+    result = chain.invoke({"question": question, "doc_name": doc_name})
+
+    if "RAG" in result.upper():
+        return "RAG"
+    return "CHAT"
+
+
+def processing(question, style):
+    doc_name = st.session_state.get("name","")
+    llm = ChatGroq(
+        model="qwen/qwen3.8-27b",
+        api_key=GROQ_API_KEY,
+        temperature= style["temperature"],
+        model_kwargs = {"top_p":style["top_p"]},
+        max_tokens = style["max_tokens"]
+    )
     st.session_state["messages"].append({"role": "user", "content": question})
     with st.chat_message("user"):
         st.write(question)
-    
-    message = "previous conversation:\n" + "\n".join([f"{m['role']}: {m['content']}" for m in st.session_state["messages"][-6:]])
-    detail_map = {
-            "Short": "Keep your answer to 1-2 sentences maximum",
-            "Normal": "Give a clear, appropriately sized answer",
-            "Detailed": "Give a thorough answer with examples and reasoning"
-        }
 
-    if "vector_store" in st.session_state:
-        results = st.session_state["vector_store"].similarity_search_with_score(question, k=4)
-        context = "\n---\n".join([r[0].page_content for r in results])          
-        prompt = f"""You are a helpful assistant. Answer the question based ONLY on the following context.
-        If the answer is not in the context, say "I don't have enough information" and dont say "Based on provided context", just answer the question in {detail_map[style["output_level"]]} style.
+    # Build chat history string
+    chat_history = "\n".join([f"{m['role']}: {m['content']}" for m in st.session_state["messages"][-6:]])
 
-        Context:
-        {context}
-
-        chat History for smooth flow of conversation:
-        {message}
-
-        Question:
-        {question}
-
-        Answer:"""
-    else:
-        prompt = f"""You are a helpful assistant. just answer question in {detail_map[style["output_level"]]} style.
-
-        chat History for smooth flow of conversation:
-        {message}
-
-        Question:
-        {question}
-
-        Answer:"""
-        results = None
     try:
-        stream = llm_client.chat.completions.create(model="qwen/qwen3.8-27b", messages=[{"role": "user", "content": prompt}], temperature = style["temperature"], stream = True)
+        route_result = route(question,doc_name)
+        if route_result == 'RAG' and "vector_store" in st.session_state:
+            # RAG chain
+            retriever = st.session_state["vector_store"].as_retriever(search_kwargs={"k": 3})
+
+            rag_prompt = ChatPromptTemplate.from_template(
+                """You are a helpful assistant. Answer the question based ONLY on the following context.
+            If the answer is not in the context, say "I don't have enough information".
+
+            Context:
+            {context}
+
+            Chat History:
+            {chat_history}
+
+            Question: {question}"""
+            )
+
+            chain = (
+                {
+                    "context": retriever | format_docs,
+                    "question": RunnablePassthrough(),
+                    "chat_history": lambda _: chat_history,
+                }
+                | rag_prompt
+                | llm
+                | StrOutputParser()
+            )
+        else:
+            # Simple chat chain (no RAG)
+            chat_prompt = ChatPromptTemplate.from_template(
+                """You are a helpful assistant.
+
+            Chat History:
+            {chat_history}
+
+            Question: {question}"""
+            )
+            
+            chain = (
+                {
+                    "question": RunnablePassthrough(),
+                    "chat_history": lambda _: chat_history,
+                }
+                | chat_prompt
+                | llm
+                | StrOutputParser()
+            )
+
+        # Stream the response
         with st.chat_message("assistant"):
             full_response = ""
             placeholder = st.empty()
-            for chunk in stream:
-                if chunk.choices and chunk.choices[0].delta.content is not None:
-                    content = chunk.choices[0].delta.content
-                    full_response += content
-                    placeholder.markdown(full_response)
+            for chunk in chain.stream(question):
+                full_response += chunk
+                placeholder.markdown(full_response)
+
         st.session_state["messages"].append({"role": "assistant", "content": full_response})
-        
-        if results:
-            with st.expander("Show thinking"):
-                for r in results:
-                    st.write(f"Page {r[0].metadata['page']}:")
-                    st.write(r[0].page_content)
+
+        # Show sources (for RAG)
+        if route_result == 'RAG' and "vector_store" in st.session_state:
+            docs = st.session_state["vector_store"].similarity_search_with_score(question, k=3)
+            with st.expander("Show sources"):
+                for doc, score in docs:
+                    st.write(f"**Page {doc.metadata['page']}** (score: {score:.3f})")
+                    st.write(doc.page_content)
                     st.write("---")
-                    st.write(f"score{r[1]}")
+
     except Exception as e:
-        st.warning(f"could not process your question: {e}")
+        st.warning(f"Could not process your question: {e}")
 
         
 
@@ -115,12 +169,16 @@ if __name__ == "__main__":
         if  uploaded_file.size > 10 * 1024 * 1024:
             st.warning("please upload a file which is less then 10mb")
             st.stop()
+
     
-    tempe = st.sidebar.radio("Response Style", options=["Precise", "Balanced", "Creative"])
-    temp_map = {"Precise": 0.2, "Balanced": 0.5, "Creative": 0.9}
-    
-    output_level = st.sidebar.radio("Detail level", options=["Short","Normal","Detailed"])
-    style = {"temperature":temp_map[tempe], "output_level": output_level}
+
+    with st.sidebar.expander("Developer Settings"):
+        top_p = st.slider("Top P", min_value=0.0, max_value=1.0, value=0.9, step=0.05)
+        max_tokens = st.slider("Max Tokens", min_value=100, max_value=4000, value=1024, step=100)
+        temperature = st.slider("Temperature", min_value=0.0, max_value=2.0, value=0.0, step=0.05)
+    style = {"temperature": temperature, "top_p": top_p, "max_tokens": max_tokens}
+
+
     
     if uploaded_file:
         if uploaded_file.name !=st.session_state.get("name"):
