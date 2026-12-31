@@ -49,7 +49,8 @@ def route(question, doc_name):
     route_llm = ChatGroq(
         model="qwen/qwen3.8-27b",
         api_key=GROQ_API_KEY,
-        temperature= 0
+        temperature= 0,
+        max_tokens = 10
     )
 
     router_prompt = ChatPromptTemplate.from_template(
@@ -76,7 +77,7 @@ def processing(question, style):
         api_key=GROQ_API_KEY,
         temperature= style["temperature"],
         model_kwargs = {"top_p":style["top_p"]},
-        max_tokens = style["max_tokens"]
+        max_tokens = 500
     )
     st.session_state["messages"].append({"role": "user", "content": question})
     with st.chat_message("user"):
@@ -174,9 +175,8 @@ if __name__ == "__main__":
 
     with st.sidebar.expander("Developer Settings"):
         top_p = st.slider("Top P", min_value=0.0, max_value=1.0, value=0.9, step=0.05)
-        max_tokens = st.slider("Max Tokens", min_value=100, max_value=4000, value=1024, step=100)
         temperature = st.slider("Temperature", min_value=0.0, max_value=2.0, value=0.0, step=0.05)
-    style = {"temperature": temperature, "top_p": top_p, "max_tokens": max_tokens}
+    style = {"temperature": temperature, "top_p": top_p}
 
 
     

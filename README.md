@@ -10,7 +10,7 @@ A Streamlit chatbot that answers questions about an uploaded PDF using Retrieval
 - **RAG pipeline:** chunks the document, embeds the chunks, retrieves the most relevant ones for each question
 - **LLM router:** a small routing call decides whether a question needs the document (RAG) or can be answered as plain chat
 - **Conversational memory:** the last few messages are included in each prompt
-- **Developer settings:** temperature, top-p and max tokens are adjustable from the sidebar
+- **Developer settings:** temperature, top-p are adjustable from the sidebar
 - **Source display:** an expander shows the retrieved pages, text and similarity scores behind each answer
 
 ## Tech Stack
